@@ -8,35 +8,25 @@ on:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
-      - uses: actions/checkout@v4
-      
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
-          node-version: 20
-          cache: 'npm'
-          
-      - name: Install dependencies
-        run: npm ci
-      
-      - name: Install vsce
-        run: npm i -g @vscode/vsce
-        
-      - name: Build and Package Extension
-        run: |
-          npm run webpack-build
-          npm run package
-          
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run package -- --out extension.vsix
+
       - name: Publish to Visual Studio Marketplace
-        uses: HaaLeo/publish-vscode-extension@v1
-        id: publishToVSCode
-        with:
-          pat: ${{ secrets.VSCE_PAT}}
-          registryUrl: https://marketplace.visualstudio.com
-          
+        run: npm exec -- vsce publish --oidc --skip-duplicate --packagePath extension.vsix
+
       - name: Publish to Open VSX Registry
-        uses: HaaLeo/publish-vscode-extension@v1
+        uses: HaaLeo/publish-vscode-extension@v2
         with:
           pat: ${{ secrets.OPEN_VSX_TOKEN }}
-          extensionFile: ${{ steps.publishToVSCode.outputs.vsixPath }}
+          extensionFile: extension.vsix
+          skipDuplicate: true
