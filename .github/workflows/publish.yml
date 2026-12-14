@@ -22,7 +22,7 @@ jobs:
       - run: npm run package -- --out extension.vsix
 
       - name: Publish to Visual Studio Marketplace
-        run: npm exec -- vsce publish --oidc --skip-duplicate --packagePath extension.vsix
+        run: npx @vscode/vsce publish --oidc --skip-duplicate
 
       - name: Publish to Open VSX Registry
         uses: HaaLeo/publish-vscode-extension@v2

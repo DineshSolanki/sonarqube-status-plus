@@ -2,7 +2,7 @@
   "name": "sonarqube-status-plus",
   "displayName": "SonarQube Insights for VS Code",
   "description": "View SonarQube quality gate status and project metrics in VS Code.",
-  "version": "2.1.0",
+  "version": "2.1.2",
   "engines": {
     "vscode": "^1.101.0",
     "node": ">=22.18.0"
