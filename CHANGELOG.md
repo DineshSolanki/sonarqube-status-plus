@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Redesigned the report sidebar with grouped metrics, a prominent quality gate, a refresh timestamp, and a link to the project dashboard.
+- Reused SonarQube for IDE Connected Mode bindings and SonarScanner configuration. Public projects can load without credentials.
+- Restored reporting from settings, project files, and environment variables without overwriting workspace configuration.
+- Added per-server token storage through VS Code and support for the active folder in multi-root workspaces.
+- Improved the SonarQube sidebar and distinguished unavailable quality gates from passing results.
+- Replaced the legacy SDK with the SonarQube Web API and modernized the build and packaging. Requires VS Code 1.101 or newer.
+
 ## [2.0.0] - (2025-02-18)
 
 ### Added

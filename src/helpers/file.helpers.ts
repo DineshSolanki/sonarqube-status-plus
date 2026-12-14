@@ -1,169 +1,115 @@
-import { ensureDir, ensureFile, outputJson, readJson } from 'fs-extra';
-import { has, isEmpty } from 'lodash-es';
-import { commands, Uri, workspace } from 'vscode';
-import { VSCODE_PROJECT_CONFIG, VSCODE_PROJECT_JSON_FORMAT_OPTIONS } from '../data/constants';
-import { Config } from '../interfaces/config.interface';
-import * as path from 'path';
+import * as vscode from 'vscode';
+import { Config, cloudServer, connectedModeConfig, mergeConfig, normalizeServerUrl, record, scannerConfig, value } from './config';
 
-interface EnvConfig {
-  sonarURL?: string;
-  token?: string;
+export const configFiles = ['.vscode/project.json', '.sonarlint/connectedMode.json', 'sonar-project.properties'];
+
+function configUri(folder: vscode.WorkspaceFolder) {
+  return vscode.Uri.joinPath(folder.uri, '.vscode', 'project.json');
 }
 
-function getVSCodeSettings(): EnvConfig & { project?: string } {
-  const config = workspace.getConfiguration('sonarqubeStatus');
-  return {
-    project: config.get('project'),
-    sonarURL: config.get('sonarURL'),
-    token: config.get('token')
-  };
-}
-
-function getEnvConfig(): EnvConfig {
-  return {
-    sonarURL: process.env.SONAR_HOST_URL,
-    token: process.env.SONAR_TOKEN
-  };
-}
-
-export function getIsAuthConfigured(config: Config) {
-  const vscodeSettings = getVSCodeSettings();
-  const envConfig = getEnvConfig();
-  
-  // Check VS Code settings first
-  if (vscodeSettings.token && !isEmpty(vscodeSettings.token)) {
-    return { isAuthConfigured: true };
-  }
-  
-  // Check file-based token second
-  if (has(config, 'token') && config.token && !isEmpty(config.token) && !config.token?.includes('sonar-token')) {
-    return { isAuthConfigured: true };
-  }
-
-  // Finally check environment variable
-  return { isAuthConfigured: !isEmpty(envConfig.token) };
-}
-
-function getIsProjectKeyConfigured(config: Config) {
-  const vscodeSettings = getVSCodeSettings();
-  
-  // Check VS Code settings first
-  if (vscodeSettings.project && !isEmpty(vscodeSettings.project)) {
-    return true;
-  }
-  
-  return (
-    has(config, 'project') && !isEmpty(config.project) && !config.project.includes('your-key-here')
-  );
-}
-
-function getSonarURLConfigured(config: Config) {
-  const vscodeSettings = getVSCodeSettings();
-  const envConfig = getEnvConfig();
-  
-  // Check VS Code settings first
-  if (vscodeSettings.sonarURL && !isEmpty(vscodeSettings.sonarURL)) {
-    return true;
-  }
-  
-  // Check project.json second
-  if (has(config, 'sonarURL')) {
-    return !isEmpty(config.sonarURL) &&
-           config.sonarURL &&
-           !config.sonarURL.includes('your-sonar-url');
-  }
-  
-  // Finally check env var
-  return !isEmpty(envConfig.sonarURL);
-}
-
-export const isConfigured = (config: Config) => {
-  const isProjectKeyConfigured = getIsProjectKeyConfigured(config);
-  const isSonarURLConfigured = getSonarURLConfigured(config);
-  const { isAuthConfigured } = getIsAuthConfigured(config);
-  return {
-    isConfigured: isProjectKeyConfigured && isSonarURLConfigured && isAuthConfigured,
-    isProjectKeyConfigured,
-    isSonarURLConfigured,
-    isAuthConfigured
-  };
-};
-
-export const createDefaultConfigFile = async (filePath: string) => {
+async function readText(folder: vscode.WorkspaceFolder, relativePath: string): Promise<string | undefined> {
   try {
-    const envConfig = getEnvConfig();
-    interface DefaultConfig {
-      project: string;
-      sonarURL?: string;
-      token?: string;
-    }
-
-    const defaultConfig: DefaultConfig = {
-      project: VSCODE_PROJECT_CONFIG.project
-    };
-
-    // Only include sonarURL and token if env vars are not present
-    if (!envConfig.sonarURL && VSCODE_PROJECT_CONFIG.sonarURL) {
-      defaultConfig.sonarURL = VSCODE_PROJECT_CONFIG.sonarURL;
-    }
-    
-    if (!envConfig.token && VSCODE_PROJECT_CONFIG.token) {
-      defaultConfig.token = VSCODE_PROJECT_CONFIG.token;
-    }
-
-    // Use VS Code's URI handling to ensure correct path format
-    const uri = Uri.file(filePath);
-    const configPath = path.join(uri.fsPath, '.vscode', 'project.json');
-    const vscodeDir = path.join(uri.fsPath, '.vscode');
-    
-    // Ensure the .vscode directory exists
-    await ensureDir(vscodeDir);
-    
-    await outputJson(
-      configPath,
-      defaultConfig,
-      VSCODE_PROJECT_JSON_FORMAT_OPTIONS
-    );
-    return defaultConfig;
-  } catch (error: any) {
-    throw new Error(`Failed to create config file: ${error.message}`);
-  }
-};
-
-export const getConfigFile = async (filePath: string) => {
-  try {
-    const uri = Uri.file(filePath);
-    const configPath = path.join(uri.fsPath, '.vscode', 'project.json');
-    
-    await ensureFile(configPath);
-    const config = await readJson(configPath);
-    const configured = config && isConfigured(config);
-    commands.executeCommand('setContext', 'sonarqube-status.isConfigured', configured);
-    return { configured, config };
+    const content = await vscode.workspace.fs.readFile(vscode.Uri.joinPath(folder.uri, relativePath));
+    return new TextDecoder().decode(content);
   } catch (error) {
-    commands.executeCommand('setContext', 'sonarqube-status.isConfigured', false);
-    return { configured: false, config: null };
+    if (error instanceof vscode.FileSystemError && error.code === 'FileNotFound') return;
+    throw new Error(`Unable to read ${relativePath}.`);
   }
-};
+}
 
-export const checkAndCreateConfigFileIfNeeded = async (filePath: string) => {
+function parseProjectFile(content: string | undefined): Config {
+  if (content === undefined) return {};
   try {
-    const uri = Uri.file(filePath);
-    const vscodeDir = path.join(uri.fsPath, '.vscode');
-    await ensureDir(vscodeDir);
-    
-    let config = null;
-    let configured = false;
-    const configResult = await getConfigFile(filePath);
-    if (!configResult.configured) {
-      config = await createDefaultConfigFile(filePath);
-    } else {
-      config = configResult.config;
-      configured = configResult.configured;
-    }
-    commands.executeCommand('setContext', 'sonarqube-status.isConfigured', configResult);
-    return { configured, config };
-  } catch (error: any) {
-    throw new Error(`Failed to configure: ${error.message}`);
+    const parsed: unknown = JSON.parse(content);
+    const fields = record(parsed);
+    if (fields !== parsed) throw new Error();
+    return { project: value(fields.project), sonarURL: value(fields.sonarURL), token: value(fields.token) };
+  } catch {
+    throw new Error('.vscode/project.json must contain a valid JSON object.');
   }
-};
+}
+
+function parseOptionalJson(content: string | undefined): unknown {
+  if (!content) return undefined;
+  try {
+    return JSON.parse(content);
+  } catch {
+    return undefined;
+  }
+}
+
+export function tokenKey(server: string) {
+  return `sonarqubeStatus.token:${server}`;
+}
+
+export async function readConfig(folder: vscode.WorkspaceFolder, secrets: vscode.SecretStorage): Promise<Config> {
+  const settings = vscode.workspace.getConfiguration('sonarqubeStatus', folder.uri);
+  const overrides = {
+    project: value(settings.get('project')),
+    sonarURL: value(settings.get('sonarURL')),
+    token: value(settings.get('token')),
+  };
+  const overrideServer = overrides.sonarURL && normalizeServerUrl(overrides.sonarURL);
+  const overrideToken = overrideServer && value(await secrets.get(tokenKey(overrideServer)));
+  if (overrides.project && overrideServer && (overrideToken || overrides.token)) {
+    return { project: overrides.project, sonarURL: overrideServer, token: overrideToken ?? overrides.token };
+  }
+
+  const [legacyContent, sharedBinding, scanner] = await Promise.all([
+    readText(folder, '.vscode/project.json'),
+    readText(folder, '.sonarlint/connectedMode.json'),
+    readText(folder, 'sonar-project.properties'),
+  ]);
+  const ide = vscode.workspace.getConfiguration('sonarlint.connectedMode', folder.uri);
+  // SonarQube for IDE declares the connection lists as application settings.
+  // Use the user profile for these lists, since a workspace may provide its own binding.
+  const connected = connectedModeConfig(ide.get('project'), parseOptionalJson(sharedBinding), {
+    server: ide.inspect('connections.sonarqube')?.globalValue,
+    cloud: ide.inspect('connections.sonarcloud')?.globalValue,
+    legacy: ide.inspect('servers')?.globalValue,
+  });
+
+  let file: Config = {};
+  let fileError: unknown;
+  try {
+    file = parseProjectFile(legacyContent);
+  } catch (error) {
+    fileError = error;
+  }
+
+  const scannerEnvironment = record(parseOptionalJson(process.env.SONAR_SCANNER_JSON_PARAMS));
+  const region = value(process.env.SONAR_REGION) ?? value(scannerEnvironment['sonar.region']);
+  const env = {
+    project: value(process.env.SONAR_PROJECT_KEY) ?? value(scannerEnvironment['sonar.projectKey']),
+    sonarURL: value(process.env.SONAR_HOST_URL) ?? value(scannerEnvironment['sonar.host.url']) ??
+      (region && cloudServer(region)),
+    token: value(process.env.SONAR_TOKEN) ?? value(scannerEnvironment['sonar.token']),
+  };
+  const config = mergeConfig(overrides, file, connected, env, scannerConfig(scanner ?? ''));
+  if (fileError && (!config.project || !config.sonarURL)) {
+    throw fileError;
+  }
+  const storedToken = config.sonarURL && (config.sonarURL === overrideServer
+    ? overrideToken : value(await secrets.get(tokenKey(config.sonarURL))));
+  return { ...config, token: storedToken ?? config.token };
+}
+
+export async function openProjectConfig(folder: vscode.WorkspaceFolder) {
+  const uri = configUri(folder);
+  try {
+    await vscode.workspace.fs.stat(uri);
+  } catch (error) {
+    if (!(error instanceof vscode.FileSystemError) || error.code !== 'FileNotFound') {
+      throw error;
+    }
+
+    await vscode.workspace.fs.createDirectory(vscode.Uri.joinPath(folder.uri, '.vscode'));
+    const edit = new vscode.WorkspaceEdit();
+    const contents = JSON.stringify({ project: '', sonarURL: '' }, null, 2) + '\n';
+    edit.createFile(uri, { ignoreIfExists: true, contents: new TextEncoder().encode(contents) });
+    if (!await vscode.workspace.applyEdit(edit)) {
+      throw new Error('Unable to create .vscode/project.json.');
+    }
+  }
+  await vscode.window.showTextDocument(uri);
+}

@@ -1,68 +1,90 @@
+import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
+import { qualityGateLabels, Report } from '../helpers/sonar.helper';
+
+export type ViewState =
+  | { kind: 'idle' | 'error' | 'setup' | 'authentication'; message: string }
+  | { kind: 'loading' }
+  | { kind: 'report'; project: string; report: Report; refreshedAt: number };
+
+type Action = 'refresh' | 'settings' | 'projectConfig' | 'token' | 'dashboard';
 
 export class SonarQuickStatsProvider implements vscode.WebviewViewProvider {
+  private state: ViewState = { kind: 'loading' };
   private view?: vscode.WebviewView;
+  private ready = false;
 
-  constructor(private readonly extensionUri: vscode.Uri) {}
+  constructor(
+    private readonly extensionUri: vscode.Uri,
+    private readonly actions: Record<Action, () => Promise<void>>,
+  ) {}
 
-  public resolveWebviewView(webviewView: vscode.WebviewView) {
-    this.view = webviewView;
-    webviewView.webview.options = {
-      enableScripts: true,
-      localResourceRoots: [this.extensionUri],
-    };
-    webviewView.webview.html = this.getHtmlForWebview(webviewView.webview);
-  }
+  resolveWebviewView(view: vscode.WebviewView) {
+    this.view = view;
+    this.ready = false;
+    const assets = vscode.Uri.joinPath(this.extensionUri, 'dist', 'media');
+    view.webview.options = { enableScripts: true, localResourceRoots: [assets] };
 
-  public updateMeasures = (measures: any[], qualityGate: any) => {
-    this.view?.webview.postMessage({
-      type: 'updateMeasures',
-      payload: { measures, qualityGate },
+    const messages = view.webview.onDidReceiveMessage((action: unknown) => {
+      if (action === 'ready') {
+        this.ready = true;
+        this.update(this.state);
+      } else if (typeof action === 'string' && Object.hasOwn(this.actions, action)) {
+        void this.actions[action as Action]();
+      }
     });
-  };
+    const disposal = view.onDidDispose(() => {
+      messages.dispose();
+      disposal.dispose();
+      if (this.view === view) {
+        this.view = undefined;
+        this.ready = false;
+      }
+    });
 
-  private getHtmlForWebview(webview: vscode.Webview) {
-    const scriptUri = webview.asWebviewUri(
-      vscode.Uri.joinPath(this.extensionUri, 'dist/media', 'quick-stats.js')
-    );
-    const styleMainUri = webview.asWebviewUri(
-      vscode.Uri.joinPath(this.extensionUri, 'dist/media', 'quick-stats.css')
-    );
-
-    const nonce = this.getNonce();
-    return `<!DOCTYPE html>
-			<html lang="en">
-			<head>
-				<meta charset="UTF-8">
-				<meta name="viewport" content="width=device-width, initial-scale=1.0">
-				<title>Cat Colors</title>
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}';">
-        <link href="${styleMainUri}" rel="stylesheet">
-			</head>
-			<body>
-        <section class="quality-gate">
-          <h2>Quality Gate</h2>
-          <div id="quality-gate-container">
-            Loading...
-          </div>
-        </section>
-				<section class="measures">
-          <h2>Metrics</h2>
-          <div id="measures-container">
-          Loading...
-          </div>
-        </section>
-				<script nonce="${nonce}" src="${scriptUri}" />
-			</body>
-			</html>`;
+    const script = view.webview.asWebviewUri(vscode.Uri.joinPath(assets, 'quick-stats.js'));
+    const styles = view.webview.asWebviewUri(vscode.Uri.joinPath(assets, 'quick-stats.css'));
+    const nonce = randomBytes(16).toString('base64');
+    view.webview.html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${view.webview.cspSource}; script-src 'nonce-${nonce}';">
+  <link href="${styles}" rel="stylesheet">
+  <title>SonarQube Quick Info</title>
+</head>
+<body>
+  <main>
+    <section id="notice" class="notice" data-state="loading" aria-labelledby="notice-title">
+      <h2 id="notice-title">Fetching report</h2>
+      <p id="message" role="status"></p>
+      <div id="actions" hidden></div>
+    </section>
+    <div id="report" hidden>
+      <header class="project-header">
+        <h2 id="project"></h2>
+        <p class="secondary">Refreshed <time id="refreshed-at"></time></p>
+      </header>
+      <section aria-labelledby="gate-heading" id="gate-card" class="gate-card">
+        <h3 id="gate-heading">Quality Gate</h3>
+        <p id="gate" role="status"></p>
+        <button id="dashboard" type="button" class="dashboard">Open in SonarQube <span aria-hidden="true">↗</span></button>
+      </section>
+      <div id="metrics"></div>
+      <p id="empty" class="secondary" hidden>No metrics are available for this project.</p>
+    </div>
+  </main>
+  <script nonce="${nonce}" src="${script}"></script>
+</body>
+</html>`;
   }
 
-  getNonce() {
-    let text = '';
-    const possible = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-    for (let i = 0; i < 32; i++) {
-      text += possible.charAt(Math.floor(Math.random() * possible.length));
+  update(state: ViewState) {
+    this.state = state;
+    if (this.ready) {
+      const gateLabel = state.kind === 'report' ? qualityGateLabels[state.report.qualityGate] : undefined;
+      void this.view?.webview.postMessage({ state, gateLabel });
     }
-    return text;
   }
 }

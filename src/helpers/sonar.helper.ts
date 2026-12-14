@@ -1,233 +1,154 @@
-import * as humanize from 'humanize-duration';
-import { groupBy } from 'lodash-es';
-import { millify } from 'millify';
-import { Client, MeasuresRequest, MeasuresResponse, SonarQubeSDKAuth } from 'sonarqube-sdk';
-import * as vscode from 'vscode';
-import { METRICS_TO_FETCH, RATING_VALUE_MAP } from '../data/constants';
-import { Config } from '../interfaces/config.interface';
-import { isConfigured } from './file.helpers';
-import { fetch } from 'undici';
-import { workspace } from 'vscode';
+const metrics = {
+  coverage: ['Coverage', 'percent', 'Coverage and duplication'],
+  duplicated_lines_density: ['Duplicated lines', 'percent', 'Coverage and duplication'],
+  duplicated_blocks: ['Duplicated blocks', 'number', 'Coverage and duplication'],
+  bugs: ['Bugs', 'number', 'Code health'],
+  vulnerabilities: ['Vulnerabilities', 'number', 'Code health'],
+  security_hotspots: ['Security hotspots', 'number', 'Code health'],
+  security_review_rating: ['Security review rating', 'rating', 'Code health'],
+  code_smells: ['Code smells', 'number', 'Code health'],
+  critical_violations: ['Critical issues', 'number', 'Code health'],
+  sqale_rating: ['Maintainability rating', 'rating', 'Size and complexity'],
+  sqale_index: ['Technical debt', 'duration', 'Size and complexity'],
+  cognitive_complexity: ['Cognitive complexity', 'number', 'Size and complexity'],
+  ncloc: ['Lines of code', 'number', 'Size and complexity'],
+} as const;
 
-let client: Client | null = null;
-let outputChannel: vscode.OutputChannel;
-
-function getOutputChannel() {
-  if (!outputChannel) {
-    outputChannel = vscode.window.createOutputChannel('SonarQube Status Debug');
-  }
-  return outputChannel;
+export type QualityGate = 'passed' | 'failed' | 'warning' | 'unknown';
+export interface Measure {
+  label: string;
+  value: string;
+  group: string;
+}
+export interface Report {
+  qualityGate: QualityGate;
+  measures: Measure[];
 }
 
-function getMergedConfig(config: Config) {
-  const vscodeSettings = workspace.getConfiguration('sonarqubeStatus');
-  
-  // VS Code settings take highest precedence, specify types explicitly
-  return {
-    project: vscodeSettings.get<string>('project') || config.project,
-    sonarURL: vscodeSettings.get<string>('sonarURL') || config.sonarURL || process.env.SONAR_HOST_URL,
-    token: vscodeSettings.get<string>('token') || config.token || process.env.SONAR_TOKEN
-  };
-}
+export class AuthenticationRequired extends Error {}
 
-export const sonarSDKClient = (config: Config) => {
-  const channel = getOutputChannel();
-  channel.appendLine('\n=== Initializing SonarQube Client ===');
-  
-  if (client) {
-    channel.appendLine('Using existing client instance');
-    return client;
-  }
-
-  const mergedConfig = getMergedConfig(config);
-  const { isConfigured: configured } = isConfigured(config);
-  if (!configured) {
-    channel.appendLine('Error: Not configured properly');
-    throw new Error('Not configured');
-  }
-
-  if (!mergedConfig.token) {
-    channel.appendLine('Error: Token not configured');
-    throw new Error('Token not configured');
-  }
-
-  if (!mergedConfig.sonarURL) {
-    channel.appendLine('Error: SonarQube URL not configured');
-    throw new Error('SonarQube URL not configured');
-  }
-  
-  try {
-    channel.appendLine(`Connecting to SonarQube at: ${mergedConfig.sonarURL}`);
-    channel.appendLine('Using token authentication');
-    
-    client = new Client({ 
-      url: mergedConfig.sonarURL, 
-      auth: {
-        type: 'token',
-        token: mergedConfig.token
-      }
-    });
-    channel.appendLine('SonarQube client initialized successfully');
-    return client;
-  } catch (error: any) {
-    channel.appendLine(`Error creating SonarQube client: ${error?.message || 'Unknown error'}`);
-    if (error?.stack) {
-      channel.appendLine('Stack trace:');
-      channel.appendLine(error.stack);
-    }
-    throw error;
-  }
+export const qualityGateLabels: Record<QualityGate, string> = {
+  passed: 'Passed',
+  failed: 'Failed',
+  warning: 'Warning',
+  unknown: 'Unavailable',
 };
 
-interface SonarResponse {
-  component: {
-    key: string;
-    name: string;
-    qualifier: string;
-    measures: Array<{
-      metric: string;
-      value: string;
-      bestValue?: boolean;
-    }>;
-  };
+const numberFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+const percentFormat = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 2 });
+
+function formatDuration(minutes: number): string {
+  const hours = Math.floor(minutes / 60);
+  const remainingMinutes = minutes % 60;
+  return hours ? `${hours} h${remainingMinutes ? ` ${remainingMinutes} min` : ''}` : `${minutes} min`;
 }
 
-export async function getMetrics(config: Config) {
-  const channel = getOutputChannel();
-  channel.appendLine('\n=== Fetching SonarQube Metrics ===');
-  channel.show(true);
-  
+function formatMetric(value: string, format: typeof metrics[keyof typeof metrics][1]): string | undefined {
+  const numeric = Number(value);
+  if (!value.trim() || !Number.isFinite(numeric)) {
+    return;
+  }
+  switch (format) {
+    case 'rating': return ['A', 'B', 'C', 'D', 'E'][numeric - 1];
+    case 'percent': return percentFormat.format(numeric / 100);
+    case 'duration': return formatDuration(numeric);
+    case 'number': return numberFormat.format(numeric);
+  }
+}
+
+function parseReport(data: unknown): Report {
+  const response = data as { component?: { measures?: unknown } } | null;
+  const measures = response?.component?.measures;
+  if (!Array.isArray(measures)) {
+    throw new Error('SonarQube returned an unexpected measures response.');
+  }
+
+  const values = new Map<string, string>();
+  for (const measure of measures) {
+    if (typeof measure?.metric === 'string' && typeof measure.value === 'string') {
+      values.set(measure.metric, measure.value);
+    }
+  }
+
+  const gate = values.get('alert_status');
+  let qualityGate: QualityGate = 'unknown';
+  if (gate === 'OK') qualityGate = 'passed';
+  if (gate === 'ERROR') qualityGate = 'failed';
+  if (gate === 'WARN') qualityGate = 'warning';
+
+  const formatted: Measure[] = [];
+  for (const [metric, [label, format, group]] of Object.entries(metrics)) {
+    const rawValue = values.get(metric);
+    if (rawValue !== undefined) {
+      const value = formatMetric(rawValue, format);
+      if (value !== undefined) {
+        formatted.push({ label, value, group });
+      }
+    }
+  }
+  return { qualityGate, measures: formatted };
+}
+
+export async function getMetrics(
+  config: { sonarURL: string; project: string; token?: string },
+  cancellation: AbortSignal,
+): Promise<Report> {
+  const url = new URL(`${config.sonarURL}/api/measures/component`);
+  url.searchParams.set('component', config.project);
+  url.searchParams.set('metricKeys', ['alert_status', ...Object.keys(metrics)].join(','));
+
+  const timeout = AbortSignal.timeout(15_000);
+  const signal = AbortSignal.any([cancellation, timeout]);
+  const request = (authorization?: string) => fetch(url, {
+    headers: authorization
+      ? { Authorization: authorization, Accept: 'application/json' }
+      : { Accept: 'application/json' },
+    redirect: 'manual',
+    signal,
+  });
+
+  let response: Response;
   try {
-    const mergedConfig = getMergedConfig(config);
-    const sonarClient = sonarSDKClient(config);
-    if (sonarClient) {
-      channel.appendLine(`Fetching measures for project: ${mergedConfig.project}`);
-      channel.appendLine(`Metrics to fetch: ${METRICS_TO_FETCH.join(', ')}`);
-      
-      // Make direct fetch call since the SDK doesn't handle the response format correctly
-      const authHeader = `Basic ${Buffer.from(mergedConfig.token + ':').toString('base64')}`;
-      
-      const response = await fetch(`${mergedConfig.sonarURL}/api/measures/component?component=${mergedConfig.project}&metricKeys=${METRICS_TO_FETCH.join(',')}`, {
-        headers: {
-          'Authorization': authHeader,
-          'Accept': 'application/json'
-        }
-      });
-      
-      channel.appendLine(`API call status: ${response.status}`);
-      const text = await response.text();
-      channel.appendLine('Raw API response:');
-      channel.appendLine(text);
-      
-      if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
-      }
-      
-      const data = JSON.parse(text) as SonarResponse;
-      
-      if (data?.component?.measures) {
-        // Convert the response to match what the SDK expects
-        const measures = data.component.measures.map(m => ({
-          metric: m.metric,
-          value: m.value,
-          bestValue: m.bestValue
-        }));
-
-        // Create metrics metadata from the measures
-        const metrics = METRICS_TO_FETCH.map(key => {
-          const measure = measures.find(m => m.metric === key);
-          const type = measure?.value.includes('.') ? 'PERCENT' : 
-                      key === 'alert_status' ? 'LEVEL' :
-                      ['security_review_rating', 'sqale_rating'].includes(key) ? 'RATING' : 'INT';
-          
-          // Determine domain based on metric key
-          const domain = key === 'alert_status' ? 'Releasability' :
-                        key.includes('security') ? 'Security' :
-                        key === 'bugs' ? 'Reliability' :
-                        key.includes('duplicated') ? 'Duplications' :
-                        key === 'code_smells' || key === 'sqale_rating' ? 'Maintainability' :
-                        key === 'ncloc' ? 'Size' : 'Issues';
-
-          return {
-            key,
-            name: key.split('_').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' '),
-            type,
-            domain,
-            description: `Metric: ${key}`,
-            qualitative: type === 'RATING' || type === 'LEVEL',
-            hidden: false,
-            direction: key.includes('rating') || key === 'coverage' ? 1 : -1,
-            higherValuesAreBetter: key.includes('rating') || key === 'coverage',
-            custom: false // Required by ComponentMetric type
-          };
-        });
-
-        channel.appendLine('Successfully parsed response');
-        channel.appendLine(`Found ${measures.length} measures`);
-        
-        const parsed = parseResponse(measures, metrics);
-        return parsed;
-      }
-      
-      channel.appendLine('No measures found in response');
-      return null;
+    response = await request(config.token ? `Bearer ${config.token}` : undefined);
+    if (response.status === 401 && config.token) {
+      await response.body?.cancel();
+      const basicToken = Buffer.from(`${config.token}:`).toString('base64');
+      response = await request(`Basic ${basicToken}`);
     }
-    channel.appendLine('No SonarQube client available');
-    return null;
-  } catch (error: any) {
-    channel.appendLine('Error fetching metrics:');
-    channel.appendLine(error?.message || 'Unknown error');
-    if (error?.stack) {
-      channel.appendLine('Stack trace:');
-      channel.appendLine(error.stack);
+  } catch {
+    if (timeout.aborted) {
+      throw new Error('The SonarQube request timed out.');
     }
-    throw error;
+    throw new Error('Unable to connect to SonarQube. Check the server URL and your network connection.');
   }
-}
 
-function parseResponse(
-  measures: MeasuresResponse.ComponentBaseMeasures[],
-  metrics: MeasuresResponse.ComponentMetric[]
-) {
-  const metricsMeta: Record<string, any> = metrics.reduce(
-    (acc, curr) => ({ ...acc, [curr.key]: curr }),
-    {}
-  );
-  const dataFormatted = measures.map((item) => ({
-    meta: metricsMeta[item.metric],
-    label: metricsMeta[item.metric].name,
-    type: metricsMeta[item.metric].type,
-    domain: item.metric === 'alert_status' ? 'Releasability' :
-            item.metric.includes('security') ? 'Security' :
-            item.metric === 'bugs' ? 'Reliability' :
-            item.metric.includes('duplicated') ? 'Duplications' :
-            item.metric === 'code_smells' || item.metric === 'sqale_rating' ? 'Maintainability' :
-            item.metric === 'ncloc' ? 'Size' :
-            'Issues',
-    value: addFormatting(item.value, metricsMeta[item.metric]),
-  }));
-
-  const grouped = groupBy(dataFormatted, 'domain');
-  return grouped;
-}
-
-function addFormatting(value: string | undefined, opts: any) {
-  if (!value) {
-    return null;
+  if (!response.ok) {
+    await response.body?.cancel();
+    if (response.status >= 300 && response.status < 400) {
+      throw new Error('The SonarQube server redirected the request. Configure its final URL.');
+    }
+    if (!config.token && [401, 403, 404].includes(response.status)) {
+      const message = response.status === 404
+        ? 'SonarQube could not find this project. If it is private, provide a token with Browse access.'
+        : 'This project requires a token with Browse access. Use SONAR_TOKEN or set an access token here.';
+      throw new AuthenticationRequired(message);
+    }
+    switch (response.status) {
+      case 401: throw new Error('SonarQube rejected the token. Check that it is valid.');
+      case 403: throw new Error('The SonarQube token lacks permission to browse this project.');
+      case 404: throw new Error('SonarQube could not find the project. Check the project key and server URL.');
+      default: throw new Error(`SonarQube returned HTTP ${response.status}.`);
+    }
   }
-  const { type } = opts;
-  switch (type) {
-    case 'INT':
-      return millify(+value);
-    case 'PERCENT':
-      return `${value} %`;
-    case 'WORK_DUR':
-      return humanize(+value * 60000, { largest: 1 });
-    case 'RATING':
-      return RATING_VALUE_MAP[+value];
-    case 'LEVEL':
-      return value;
-    default:
-      return value;
+
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch {
+    if (timeout.aborted) {
+      throw new Error('The SonarQube request timed out.');
+    }
+    throw new Error('SonarQube returned an unreadable response.');
   }
+  return parseReport(data);
 }
