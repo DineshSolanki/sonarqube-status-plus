@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="See SonarQube quality gates, coverage, and project metrics in VS Code. Reuse your existing Connected Mode binding or scanner settings.">
+  <meta name="theme-color" content="#f5f5ee">
+  <meta property="og:title" content="SonarQube Insights for VS Code">
+  <meta property="og:description" content="See your SonarQube quality gate and project metrics right inside VS Code.">
+  <meta property="og:image" content="https://dineshsolanki.github.io/sonarqube-status-plus/assets/sidebar-preview.png">
+  <link rel="canonical" href="https://dineshsolanki.github.io/sonarqube-status-plus/">
+  <link rel="icon" href="assets/logo.png" type="image/png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <title>SonarQube Insights for VS Code</title>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="shell header-inner">
+      <a class="brand" href="./">
+        <img src="assets/logo.png" width="34" height="34" alt="">
+        <span>SonarQube Insights</span>
+      </a>
+      <nav aria-label="Main navigation">
+        <a href="#setup">Setup</a>
+        <a href="https://github.com/DineshSolanki/sonarqube-status-plus">GitHub <span aria-hidden="true">↗</span></a>
+      </nav>
+    </div>
+  </header>
+  <main id="main">
+    <section class="shell hero" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <h1 id="hero-title">Your quality gate,<br> right inside <em>VS Code.</em></h1>
+        <p>See whether your SonarQube analysis passed, then check coverage, code health, and technical debt in the sidebar.</p>
+        <div class="hero-actions">
+          <a class="button" href="https://marketplace.visualstudio.com/items?itemName=DineshSolanki.sonarqube-status-plus">VS Code Marketplace <span aria-hidden="true">↗</span></a>
+          <a class="text-link" href="https://open-vsx.org/extension/DineshSolanki/sonarqube-status-plus">Open VSX <span aria-hidden="true">↗</span></a>
+        </div>
+      </div>
+      <figure class="preview">
+        <div class="preview-window">
+          <div class="window-title"><span class="window-dot" aria-hidden="true"></span> SonarQube Status</div>
+          <img src="assets/sidebar-preview.png" alt="Example sidebar with a passed quality gate, 86.4 percent coverage, and grouped project metrics" width="360" height="716" fetchpriority="high">
+        </div>
+        <figcaption>Sidebar preview with sample project data</figcaption>
+      </figure>
+    </section>
+    <section id="setup" class="setup" aria-labelledby="setup-title">
+      <div class="shell setup-grid">
+        <div>
+          <h2 id="setup-title">Use the SonarQube setup you already have.</h2>
+          <p>Open a trusted workspace and run <strong>SonarQube: Get Report</strong> in VS Code.</p>
+        </div>
+        <div class="setup-options">
+          <article>
+            <h3>Connected Mode</h3>
+            <p>The extension reads the active folder’s binding from SonarQube for IDE or its shared <code>.sonarlint/connectedMode.json</code> file.</p>
+          </article>
+          <article>
+            <h3>Scanner or environment</h3>
+            <p>Use the project key and server you already supply to SonarScanner, through <code>sonar-project.properties</code> or environment variables such as <code>SONAR_HOST_URL</code>.</p>
+          </article>
+          <article>
+            <h3>Private project access</h3>
+            <p>If VS Code inherits <code>SONAR_TOKEN</code>, the extension can use it. Otherwise, run <strong>SonarQube: Manage Access Token</strong> for the detected server. Public projects can load without a token.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer class="shell site-footer">
+    <p>SonarQube Insights for VS Code</p>
+    <a href="https://github.com/DineshSolanki/sonarqube-status-plus/issues">Report an issue <span aria-hidden="true">↗</span></a>
+  </footer>
+</body>
+</html>
